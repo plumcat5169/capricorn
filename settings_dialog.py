@@ -17,7 +17,7 @@ class SettingsDialog(QDialog):
         super().__init__(None, Qt.WindowType.WindowStaysOnTopHint)
         self.capri = capri
         self.cfg = capri.cfg
-        self.setWindowTitle("Капри — настройки")
+        self.setWindowTitle("Капри - Настройки")
         self.setStyleSheet(STYLE + """
         QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QTableWidget {
             background: #120818; color: #ffd2e1;
@@ -61,6 +61,7 @@ class SettingsDialog(QDialog):
             ("🧩 Сценарии", self._scenarios_tab(), "Наборы действий по одному имени."),
             ("🎮 Steam", self._steam_tab(), "Настройки отправки сообщений друзьям в Steam."),
             ("👁 Видение", self._vision_tab(), "Настройки видения и ModLens."),
+            ("🎮 Игры и комментарии", self._games_tab(), "Комментарий, память игр, реакции на экран, мат."),
             ("📝 config.json", self._raw_tab(), "Ручной JSON-редактор."),
         ]
         for label, widget, tip in tabs:
@@ -69,9 +70,11 @@ class SettingsDialog(QDialog):
 
         apply_btn = QPushButton("Применить")
         close_btn = QPushButton("Закрыть")
+        restart_btn = QPushButton("Перезапустить Капри")
         reset_btn = QPushButton("Сбросить вкладку")
         apply_btn.clicked.connect(self.apply)
         close_btn.clicked.connect(self.close)
+        restart_btn.clicked.connect(self._restart_capri)
         reset_btn.clicked.connect(self._discard_tab_changes)
         btn_row = QHBoxLayout()
         btn_row.addWidget(reset_btn)
@@ -80,6 +83,7 @@ class SettingsDialog(QDialog):
         self.status_label.setStyleSheet("color: #28ff96;")
         btn_row.addWidget(self.status_label)
         btn_row.addWidget(apply_btn)
+        btn_row.addWidget(restart_btn)
         btn_row.addWidget(close_btn)
 
         lay = QVBoxLayout(self)
@@ -675,6 +679,57 @@ class SettingsDialog(QDialog):
         QMessageBox.information(self, "Капри", "config.json сохранён. Полное применение — после перезапуска Капри.")
 
     # ---------- apply ----------
+
+    def _restart_capri(self):
+        """Сохранить настройки и перезапустить Капри."""
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setWindowTitle("Перезапуск")
+        box.setText("Сохранить настройки и перезапустить Капри?")
+        yes = box.addButton("Перезапустить", QMessageBox.ButtonRole.YesRole)
+        box.addButton("Отмена", QMessageBox.ButtonRole.NoRole)
+        box.exec()
+        if box.clickedButton() is not yes:
+            return
+        try:
+            self.apply(quiet=True)
+        except Exception:
+            pass
+        import os, sys
+        python = sys.executable
+        script = os.path.abspath(sys.argv[0])
+        args = [python, script] + sys.argv[1:]
+        os.execv(python, args)
+
+    def _games_tab(self):
+        w = QWidget()
+        form = QFormLayout(w)
+        cfg = self.cfg
+        self.track_games = self._check("Отслеживать игры", cfg.get("track_games", True))
+        self.animations = self._check("Анимации / эффекты аватара", cfg.get("animations", True))
+        self.commentary = self._check("Комментарии во время игр/активности", cfg.get("commentary", False))
+        self.commentary_minutes = self._spin(1, 120, cfg.get("commentary_minutes", 3), " мин")
+        self.commentary_anytime = self._check("Комментировать не только игры", cfg.get("commentary_anytime", False))
+        self.commentary_wallpaper = self._check("Комментировать обои/экран (экспериментально)", cfg.get("commentary_wallpaper", False))
+        self.profanity = self._check("Разрешить мат/жёсткие подколки", cfg.get("profanity", False))
+        self.commentary_titles = self._check("Использовать заголовки окон для комментариев", cfg.get("commentary_titles", True))
+        self.react_to_voice = self._check("Реагировать на голос (громкость/эмоции)", cfg.get("react_to_voice", False))
+        self.screen_reactions = self._check("Реакции на экран в играх (vision)", cfg.get("screen_reactions", False))
+
+        form.addRow(self.track_games)
+        form.addRow(self.animations)
+        form.addRow(self.commentary)
+        form.addRow("Интервал комментариев:", self.commentary_minutes)
+        form.addRow(self.commentary_anytime)
+        form.addRow(self.commentary_wallpaper)
+        form.addRow(self.profanity)
+        form.addRow(self.commentary_titles)
+        form.addRow(self.react_to_voice)
+        form.addRow(self.screen_reactions)
+        hint = QLabel("Комментарий/vision зависят от включённых моделей и настроек. Часть параметров применяется после перезапуска.")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        return w
     def collect(self):
         cfg = self.cfg
         updates = {}
@@ -753,9 +808,22 @@ class SettingsDialog(QDialog):
                 scenarios[name] = [x.strip() for x in text.replace(";", ",").split(",") if x.strip()]
         updates["scenarios"] = scenarios
 
+        # games / commentary
+        if hasattr(self, "track_games"):
+            updates["track_games"] = bool(self.track_games.isChecked())
+            updates["animations"] = bool(self.animations.isChecked())
+            updates["commentary"] = bool(self.commentary.isChecked())
+            updates["commentary_minutes"] = int(self.commentary_minutes.value())
+            updates["commentary_anytime"] = bool(self.commentary_anytime.isChecked())
+            updates["commentary_wallpaper"] = bool(self.commentary_wallpaper.isChecked())
+            updates["profanity"] = bool(self.profanity.isChecked())
+            updates["commentary_titles"] = bool(self.commentary_titles.isChecked())
+            updates["react_to_voice"] = bool(self.react_to_voice.isChecked())
+            updates["screen_reactions"] = bool(self.screen_reactions.isChecked())
+
         return updates, user_mode, user_name, user_gender
 
-    def apply(self):
+    def apply(self, quiet=False):
         capri = self.capri
         updates, user_mode, user_name, user_gender = self.collect()
         try:
@@ -848,6 +916,16 @@ class SettingsDialog(QDialog):
             # sync raw tab with applied config (best effort)
             try:
                 self.raw_text.setPlainText(json.dumps(capri.cfg, ensure_ascii=False, indent=2))
+            except Exception:
+                pass
+            # apply commentary/game toggles live where possible
+            try:
+                if hasattr(capri, 'set_commentary') and 'commentary' in updates:
+                    capri.set_commentary(bool(updates['commentary']))
+                if hasattr(capri, 'set_profanity') and 'profanity' in updates:
+                    capri.set_profanity(bool(updates['profanity']))
+                if hasattr(capri, 'set_anytime') and 'commentary_anytime' in updates:
+                    capri.set_anytime(bool(updates['commentary_anytime']))
             except Exception:
                 pass
             from PySide6.QtWidgets import QMessageBox
