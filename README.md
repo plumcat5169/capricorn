@@ -330,6 +330,12 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 
 ---
 
+## Обратная связь
+
+Комментарии, баг-репорты и идеи для правок приветствуются — можно писать в [Issues](https://github.com/plumcat5169/capricorn/issues).
+
+---
+
 ## Лицензия
 
 Код Капри открыт под лицензией **[MIT](LICENSE)**: её можно свободно переделывать, выкладывать свои версии
