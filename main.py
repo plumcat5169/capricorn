@@ -15,8 +15,11 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "config.json")
 
 # журнал — до всех библиотек: если какой-то не хватает, Капри падает без окна, и узнать причину можно только тут
-logging.basicConfig(filename=os.path.join(BASE, "capri.log"), level=logging.INFO, encoding="utf-8",
-                    format="%(asctime)s %(levelname)s %(message)s")
+# не больше ~1 МБ: старая часть уходит в capri.log.1, ещё более старая удаляется — диск не забивается
+from logging.handlers import RotatingFileHandler  # noqa: E402
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                    handlers=[RotatingFileHandler(os.path.join(BASE, "capri.log"), maxBytes=1_000_000,
+                                                  backupCount=1, encoding="utf-8")])
 log = logging.getLogger("capri")
 log.info("Python %s", sys.version.split()[0])
 
@@ -35,8 +38,7 @@ def fatal(text):
 try:
     from PySide6.QtCore import QObject, Qt, Signal
     from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
-    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QMenu, QSlider,
-                                   QSystemTrayIcon, QWidget, QWidgetAction)
+    from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
 
     from actions import CAPRI_URL, Actions, Reply
     from ai import AI
@@ -51,9 +53,10 @@ try:
     from screen import ScreenWatcher
     from persona import CONTEXT_PROVIDERS, LINES, TOPIC_PROVIDERS, gendered, line, set_user
     from avatar import Avatar
+    import skins
     import zapret
     from voice import (Listener, Speaker, default_input_name, google_stt, input_devices, make_glitch_sound,
-                       play_sound_async)
+                       merge_stt, play_sound_async)
 except ImportError as e:
     log.exception("Не хватает библиотек")
     fatal(f"Не установлены нужные библиотеки ({e.name or e}).\n\n"
@@ -93,7 +96,9 @@ DEFAULTS = {
     "chatter_max_minutes": 40,
     "roam_chance": 0.5,
     "teleport_on_answer": True,
+    "skin": "",              # папка скина в skins/; "" — стандартная Капри (меню в трее → «Настройки…» → «Внешность»)
     "search_when_unsure": True,
+    "ai_context": 4096,      # сколько текста нейросеть держит в памяти; больше — нужно больше памяти
     "voice_volume": 100,     # громкость голоса Капри 0..100 (общая громкость Windows не меняется)
     "mic_gain": 1.0,         # громкость микрофона для Капри: 1 — как есть, 2 — вдвое громче
     "mic_sensitivity": 100,  # 100 — слышит всё; меньше — тихий шум и фон отбрасываются
@@ -135,6 +140,8 @@ DEFAULTS = {
     "apps": {
         "блокнот": "notepad", "калькулятор": "calc", "проводник": "explorer",
         "диспетчер задач": "taskmgr", "параметры": "ms-settings:", "настройки": "ms-settings:",
+        "настройки windows": "ms-settings:", "настройки виндовс": "ms-settings:", "параметры windows": "ms-settings:",
+        "настройки компьютера": "ms-settings:",
         "панель управления": "control", "командную строку": "cmd", "командная строка": "cmd",
         "терминал": "wt", "пейнт": "mspaint", "paint": "mspaint", "ворд": "winword",
         "эксель": "excel", "браузер": "https://www.google.com",
@@ -285,6 +292,8 @@ class Capri(QObject):
     hop = Signal()
     move_to = Signal(str)
     fx = Signal(str)
+    settings = Signal(str)   # открыть окно настроек на вкладке
+
 
     def __init__(self, cfg):
         super().__init__()
@@ -299,6 +308,7 @@ class Capri(QObject):
         self.actions = Actions(cfg, BASE, self.ai, save=save_entry)
         self.config_mtime = self._config_mtime()
         self.zapret_checked = False  # предлагали ли уже исправить zapret в этом сеансе
+        self.ai_problem_said = None  # о какой проблеме нейросети уже сказали — не повторяем каждый раз
         self.actions.local = self.local
         if self.cfg.get("track_games", True):
             self.game_tracker = GameTracker(self.actions.games, self._on_game_event)
@@ -350,8 +360,8 @@ class Capri(QObject):
         else:
             self.jobs.put(("say", line("no_model")))
             return
-        # вступление: анимация capri + приветствие
-        self.jobs.put(("say", line("greet") if self.cfg.get("greet_on_start") else "", "capri"))
+        # вступление: анимация появления из скина + приветствие
+        self.jobs.put(("say", line("greet") if self.cfg.get("greet_on_start") else "", "intro"))
         if CONFIG_ERROR:
             self.jobs.put(("say", CONFIG_ERROR))
         threading.Thread(target=self._chatter_loop, daemon=True).start()  # сам проверяет, включено ли
@@ -610,6 +620,26 @@ class Capri(QObject):
         keys = ", ".join(sorted(set(merged_keys))) or "базовые настройки"
         return (f"Конфиг импортирован, слито: {keys}. Капри перечитала список, проверь Настройки.")
 
+    def set_autostart(self, on):
+        """Галочка в трее: запускаться вместе с Windows (ярлык в «Автозагрузке»)."""
+        import autostart
+        try:
+            if on:
+                autostart.enable()
+                stray = autostart.stray_run_bat()
+                if stray:  # скопированный туда run.bat не работает — убираем, чтобы не мешал
+                    os.remove(stray)
+            else:
+                autostart.disable()
+            log.info("Автозапуск: %s", "включён" if on else "выключен")
+        except Exception:
+            log.exception("Не удалось изменить автозапуск")
+
+    def set_setting(self, key, value):
+        """Любая настройка из окна «Настройки» — сразу в работу и в config.json."""
+        self.cfg[key] = value
+        save_setting(key, value)
+
     def set_chatter(self, on):
         """Галочка в трее: появляется ли Капри сама (поболтать, погулять по экрану). Сразу и запоминается."""
         self.cfg["chatter"] = bool(on)
@@ -687,6 +717,17 @@ class Capri(QObject):
             save_setting("mic_sensitivity", self.cfg["mic_sensitivity"])
             if self.listener:
                 self.listener.sensitivity = self.cfg["mic_sensitivity"]
+
+    def set_listen_times(self, followup=None, window=None):
+        """Сколько секунд слушать без имени: после ответа (0 — не слушать) и после «Капри» — сразу и запоминаются."""
+        if followup is not None:
+            self.cfg["followup_seconds"] = int(followup)
+            save_setting("followup_seconds", int(followup))
+            if followup <= 0 and not self.speaking:
+                self.awake_until = 0
+        if window is not None:
+            self.cfg["listen_window_seconds"] = int(window)
+            save_setting("listen_window_seconds", int(window))
 
     def set_voice_fx(self, strength):
         """Сила цифровых эффектов голоса: 0 — чистый голос, 1.8 — как задумано, больше — сильнее."""
@@ -857,8 +898,10 @@ class Capri(QObject):
             if self.cfg.get("use_google_stt"):
                 better = google_stt(audio)
                 if better:
-                    better = better.lower()
+                    better = merge_stt(cmd, better.lower())
                     if len(better) >= 2:
+                        if better != cmd:
+                            log.info("Vosk: «%s» → Google: «%s»", cmd, better)
                         cmd = better
         else:
             cmd = job[1]
@@ -895,15 +938,22 @@ class Capri(QObject):
             else:
                 answer = self.local.ask(cmd) if self.local else None
                 reply = Reply(answer, "answer") if answer else self.actions.fallback(cmd, force_search=bool(self.local))
+                problem = self.local.problem if self.local and not answer else None
+                if problem and problem != self.ai_problem_said:  # почему не ответила — говорим один раз
+                    self.ai_problem_said = problem
+                    reply = Reply(line("ai_down", why=problem) + " " + reply.text, reply.action)
         if reply.action == "answer" and self.cfg.get("teleport_on_answer"):
             self.hop.emit()  # отвечает, скача по экрану красной молнией
         if reply.action and reply.action.startswith("fx:"):
             self._play_fx(reply.action[3:])
         elif reply.action == "wave":
-            self.anim.emit("capri")
+            self.anim.emit("wave")
             self._play_fx("bounce")
+
         elif reply.action and reply.action.startswith("move:"):
             self.move_to.emit(reply.action[5:])
+        elif reply.action and reply.action.startswith("settings:"):
+            self.settings.emit(reply.action[9:])
         elif reply.action == "roam":
             self.vanish.emit()
             time.sleep(0.8)
@@ -918,8 +968,12 @@ class Capri(QObject):
             self.vanish.emit()
         else:
             follow = float(self.cfg["followup_seconds"])
-            self.awake_until = time.time() + follow
-            self.mode.emit("listening", follow)
+            if follow <= 0:  # после ответа не слушаем: следующая команда — снова с «Капри»
+                self.awake_until = 0
+                self.mode.emit("idle", 0.0)
+            else:
+                self.awake_until = time.time() + follow
+                self.mode.emit("listening", follow)
 
     def say(self, text):
         """Озвучивает текст. Возвращает True, если Капри перебили."""
@@ -995,11 +1049,19 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     cfg = load_config()
 
-    avatar = Avatar(os.path.join(BASE, "assets"))
+    try:
+        skin = skins.find(os.path.join(BASE, "assets"), cfg.get("skin", ""))
+        avatar = Avatar(skin)
+    except Exception:  # скин не загрузился — не падаем
+        log.exception("Скин %r не загрузился", cfg.get("skin"))
+        avatar = Avatar(skins.builtin(os.path.join(BASE, "assets")))
     avatar.high_quality_anim = bool(cfg.get("high_quality_anim", True))
     if not avatar.high_quality_anim:
-        avatar._crt_line = lambda *a, **k: None
-        avatar.fx.play = lambda *a, **k: None
+        if hasattr(avatar, "_crt_line"):
+            avatar._crt_line = lambda *a, **k: None
+        if hasattr(avatar, "fx"):
+            avatar.fx.play = lambda *a, **k: None
+
     avatar.hide_after = float(cfg["hide_after_seconds"])
     apply_user(cfg)
     capri = Capri(cfg)
@@ -1036,13 +1098,12 @@ def main():
         capri.reload_config_if_changed(speak=False)
         show_window("entries", lambda: EntriesDialog(capri.actions))
 
-    def open_sound():
-        from sound_dialog import SoundDialog
-        show_window("sound", lambda: SoundDialog(capri))
-
-    def open_profile():
-        from profile_dialog import ProfileDialog
-        show_window("profile", lambda: ProfileDialog(capri))
+    def open_settings(tab="general"):
+        from settings_window import SettingsWindow
+        capri.reload_config_if_changed(speak=False)
+        show_window("settings", lambda: SettingsWindow(capri, avatar, open_entries,
+                                                       lambda: os.startfile(CONFIG_PATH),
+                                                       lambda: capri.actions.web(CAPRI_URL), tab))
 
     def open_settings():
         from settings_dialog import SettingsDialog
@@ -1060,6 +1121,7 @@ def main():
         capri.jobs.put(("say", msg))
         log.info("Импорт конфига: %s — %s", path, msg)
 
+
     menu = QMenu()
     for title, fn in (("Позвать Капри", capri.call_from_click),
                       ("Замолчать", capri.interrupt),
@@ -1069,14 +1131,11 @@ def main():
                        ("Настройки…", open_settings),
                        ("Импортировать конфиг из другой Капри…", open_import_config),
                       ("Как ко мне обращаться…", open_profile),
+
                       ("Проверить ПК", lambda: capri.text_command("проверь компьютер")),
 ("Настройки микрофона Windows", lambda: os.startfile("ms-settings:privacy-microphone")),
 ("Очистить кэш и логи", lambda: capri.cleanup_cache_and_logs()),
                       ("Спрятать", avatar.vanish),
-                      ("MIC", None),
-                      ("SEARCH", None),
-                      ("Открыть config.json", lambda: os.startfile(CONFIG_PATH)),
-                      ("Капри на GitHub (обновления)…", lambda: capri.actions.web(CAPRI_URL)),
                       (None, None),
                       ("Выход", app.quit)):
         if title is None:
@@ -1177,9 +1236,11 @@ def main():
                     act.blockSignals(False)
             menu.aboutToShow.connect(sync_search)
             continue
+
         act = QAction(title, menu)
         act.triggered.connect(fn)
         menu.addAction(act)
+    capri.settings.connect(open_settings, Qt.ConnectionType.QueuedConnection)
 
     tray = QSystemTrayIcon(tray_icon())
     tray.setToolTip("Капри — голосовой ассистент")
