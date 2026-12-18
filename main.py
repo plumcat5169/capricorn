@@ -1105,6 +1105,10 @@ def main():
                                                        lambda: os.startfile(CONFIG_PATH),
                                                        lambda: capri.actions.web(CAPRI_URL), tab))
 
+    def open_profile():
+        from profile_dialog import ProfileDialog
+        show_window("profile", lambda: ProfileDialog(capri))
+
     def open_settings():
         from settings_dialog import SettingsDialog
         capri.reload_config_if_changed(speak=False)
