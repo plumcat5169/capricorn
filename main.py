@@ -38,7 +38,7 @@ def fatal(text):
 try:
     from PySide6.QtCore import QObject, Qt, Signal
     from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
-    from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
+    from PySide6.QtWidgets import QApplication, QHBoxLayout, QInputDialog, QLabel, QMenu, QSlider, QSystemTrayIcon, QWidget, QWidgetAction
 
     from actions import CAPRI_URL, Actions, Reply
     from ai import AI
@@ -1109,6 +1109,10 @@ def main():
         from profile_dialog import ProfileDialog
         show_window("profile", lambda: ProfileDialog(capri))
 
+    def open_sound():
+        from sound_dialog import SoundDialog
+        show_window("sound", lambda: SoundDialog(capri))
+
     def open_settings():
         from settings_dialog import SettingsDialog
         capri.reload_config_if_changed(speak=False)
@@ -1127,123 +1131,156 @@ def main():
 
 
     menu = QMenu()
-    for title, fn in (("Позвать Капри", capri.call_from_click),
-                      ("Замолчать", capri.interrupt),
-                      ("Написать команду…", ask_text),
-                      ("Мои сайты, программы и ответы…", open_entries),
-                      ("Очистить историю ИИ", lambda: capri.clear_ai_history()),
-                       ("Настройки…", open_settings),
-                       ("Импортировать конфиг из другой Капри…", open_import_config),
-                      ("Как ко мне обращаться…", open_profile),
+    menu.setStyleSheet('''
+        QMenu {
+            background-color: #120818;
+            color: #ffd2e1;
+            border: 1px solid #3a1830;
+            padding: 4px;
+        }
+        QMenu::separator {
+            height: 1px;
+            background: #3a1830;
+            margin: 4px 6px;
+        }
+        QMenu::item {
+            padding: 6px 22px 6px 10px;
+            border-radius: 4px;
+            margin: 1px 2px;
+        }
+        QMenu::item:selected {
+            background-color: #2a1024;
+            color: #ffffff;
+        }
+        QMenu::indicator { width: 12px; height: 12px; margin-left: 6px; }
+        QMenu::indicator:unchecked { border: 1px solid #5a2a50; background: #0a0612; border-radius: 2px; }
+        QMenu::indicator:checked { border: 1px solid #ff2260; background: #ff2260; border-radius: 2px; }
+    ''')
 
-                      ("Проверить ПК", lambda: capri.text_command("проверь компьютер")),
-("Настройки микрофона Windows", lambda: os.startfile("ms-settings:privacy-microphone")),
-("Очистить кэш и логи", lambda: capri.cleanup_cache_and_logs()),
-                      ("Спрятать", avatar.vanish),
-                      (None, None),
-                      ("Выход", app.quit)):
-        if title is None:
-            menu.addSeparator()
-            continue
-        if title == "MIC":
-            mic_menu = menu.addMenu("Микрофон")
-
-            def fill_mics(m=mic_menu):
-                """Список устройств ввода строится при каждом открытии — чтобы видеть только что подключённые."""
-                m.clear()
-                chosen = capri.cfg.get("mic_device")
-                options = [(None, f"По умолчанию (как в Windows: {default_input_name()})")]
-                try:
-                    options += [(n, n) for n, _ in input_devices()]
-                except Exception:
-                    log.exception("Не удалось получить список микрофонов")
-                for value, label in options:
-                    a = QAction(label, m)
-                    a.setCheckable(True)
-                    a.setChecked(value == chosen or (value is None and not chosen))
-                    a.triggered.connect(lambda _=False, v=value: capri.set_mic(v))
-                    m.addAction(a)
-                m.addSeparator()
-                tune = QAction("Громкость и чувствительность…", m)
-                tune.triggered.connect(open_sound)
-                m.addAction(tune)
-            mic_menu.aboutToShow.connect(fill_mics)
-
-            # «Громкость Капри» — ползунок прямо в меню, чтобы не лезть в микшер громкости Windows
-            vol_menu = menu.addMenu("Громкость Капри")
-            box = QWidget()
-            row = QHBoxLayout(box)
-            row.setContentsMargins(10, 6, 10, 6)
-            slider = QSlider(Qt.Orientation.Horizontal)
-            slider.setRange(0, 100)
-            slider.setMinimumWidth(180)
-            value = QLabel()
-            value.setMinimumWidth(36)
-            row.addWidget(slider)
-            row.addWidget(value)
-            slider.valueChanged.connect(lambda v, lbl=value: lbl.setText(f"{v}%"))
-            slider.sliderReleased.connect(lambda s=slider: capri.set_voice_volume(s.value()))
-            slider.valueChanged.connect(lambda v, s=slider: None if s.isSliderDown() else capri.set_voice_volume(v))
-            wa = QWidgetAction(vol_menu)
-            wa.setDefaultWidget(box)
-            vol_menu.addAction(wa)
-
-            def sync_volume(s=slider, lbl=value):
-                s.blockSignals(True)
-                s.setValue(int(capri.cfg.get("voice_volume", 100)))
-                s.blockSignals(False)
-                lbl.setText(f"{s.value()}%")
-            vol_menu.aboutToShow.connect(sync_volume)
-            continue
-        if title == "SEARCH":
-            # галочка: открывать ли Google, когда Капри не знает ответа (search_when_unsure)
-            search_act = QAction("Искать в браузере, если не знаю", menu)
-            search_act.setCheckable(True)
-            search_act.toggled.connect(capri.set_search_when_unsure)
-            menu.addAction(search_act)
-
-            # галочка: появляется ли Капри сама время от времени (chatter)
-            chatter_act = QAction("Появляться самой", menu)
-            chatter_act.setCheckable(True)
-            chatter_act.toggled.connect(capri.set_chatter)
-            menu.addAction(chatter_act)
-
-            # комментарии и стиль (PR #11)
-            commentary_act = QAction("Комментировать действия", menu)
-            commentary_act.setCheckable(True)
-            commentary_act.toggled.connect(capri.set_commentary)
-            menu.addAction(commentary_act)
-
-            profanity_act = QAction("Ругаться (мат в подколках)", menu)
-            profanity_act.setCheckable(True)
-            profanity_act.toggled.connect(capri.set_profanity)
-            menu.addAction(profanity_act)
-
-            anytime_act = QAction("Комментировать всё (свободный режим)", menu)
-            anytime_act.setCheckable(True)
-            anytime_act.toggled.connect(capri.set_anytime)
-            menu.addAction(anytime_act)
-
-            screen_act = QAction("Реагировать на экран в играх (эксперимент)", menu)
-            screen_act.setCheckable(True)
-            screen_act.toggled.connect(capri.set_screen_reactions)
-            menu.addAction(screen_act)
-
-            def sync_search(a=search_act, b=chatter_act, c=commentary_act, d=profanity_act,
-                            e=anytime_act, f=screen_act):
-                capri.reload_config_if_changed(speak=False)  # могли поменять в config.json руками
-                for act, key, default in ((a, "search_when_unsure", True), (b, "chatter", True),
-                                          (c, "commentary", True), (d, "profanity", False),
-                                          (e, "commentary_anytime", False), (f, "screen_reactions", False)):
-                    act.blockSignals(True)
-                    act.setChecked(bool(capri.cfg.get(key, default)))
-                    act.blockSignals(False)
-            menu.aboutToShow.connect(sync_search)
-            continue
-
-        act = QAction(title, menu)
+    def _add(target, title, fn):
+        act = QAction(title, target)
         act.triggered.connect(fn)
-        menu.addAction(act)
+        target.addAction(act)
+        return act
+
+    _add(menu, "Позвать", capri.call_from_click)
+    _add(menu, "Написать команду…", ask_text)
+    _add(menu, "Перебить / стоп", capri.interrupt)
+    _add(menu, "Спрятать", avatar.vanish)
+    menu.addSeparator()
+    _add(menu, "Настройки…", open_settings)
+
+    more = menu.addMenu("Ещё")
+    more.setStyleSheet(menu.styleSheet())
+
+    _add(more, "Сайты, программы и ответы…", open_entries)
+    _add(more, "Как обращаться…", open_profile)
+    _add(more, "Импортировать конфиг…", open_import_config)
+    _add(more, "Сбросить память ИИ", lambda: capri.clear_ai_history())
+    _add(more, "Очистить кэш и логи", lambda: capri.cleanup_cache_and_logs())
+    _add(more, "Проверить звук", lambda: capri.text_command("проверка звука"))
+    _add(more, "Микрофон Windows…", lambda: os.startfile("ms-settings:privacy-microphone"))
+    _add(more, "Сайт на GitHub…", lambda: capri.actions.web(CAPRI_URL))
+
+    # Микрофон
+    mic_menu = more.addMenu("Микрофон")
+    def fill_mics(m=mic_menu):
+        m.clear()
+        chosen = capri.cfg.get("mic_device")
+        options = [(None, f"По умолчанию ({default_input_name()})")]
+        try:
+            options += [(n, n) for n, _ in input_devices()]
+        except Exception:
+            log.exception("Не удалось получить список микрофонов")
+        for value, label in options:
+            a = QAction(label, m)
+            a.setCheckable(True)
+            a.setChecked(value == chosen or (value is None and not chosen))
+            a.triggered.connect(lambda _=False, v=value: capri.set_mic(v))
+            m.addAction(a)
+        m.addSeparator()
+        tune = QAction("Усиление и чувствительность…", m)
+        tune.triggered.connect(open_sound)
+        m.addAction(tune)
+    mic_menu.aboutToShow.connect(fill_mics)
+
+    # Громкость (компактно)
+    vol_menu = more.addMenu("Громкость")
+    box = QWidget()
+    box.setStyleSheet("background: #120818; color: #ffd2e1;")
+    row = QHBoxLayout(box)
+    row.setContentsMargins(8, 4, 8, 4)
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setRange(0, 100)
+    slider.setMinimumWidth(140)
+    slider.setStyleSheet('QSlider::groove:horizontal{height:4px;background:#3a1a3a;border-radius:2px;}'
+                         'QSlider::handle:horizontal{width:12px;margin:-4px 0;background:#ff2260;border-radius:6px;}'
+                         'QSlider::sub-page:horizontal{background:#ff2260;border-radius:2px;}')
+    value = QLabel()
+    value.setMinimumWidth(34)
+    value.setStyleSheet("color:#caa8b8;")
+    row.addWidget(slider)
+    row.addWidget(value)
+    slider.valueChanged.connect(lambda v, lbl=value: lbl.setText(f"{v}%"))
+    slider.sliderReleased.connect(lambda s=slider: capri.set_voice_volume(s.value()))
+    slider.valueChanged.connect(lambda v, s=slider: None if s.isSliderDown() else capri.set_voice_volume(v))
+    wa = QWidgetAction(vol_menu)
+    wa.setDefaultWidget(box)
+    vol_menu.addAction(wa)
+
+    def sync_volume(s=slider, lbl=value):
+        s.blockSignals(True)
+        s.setValue(int(capri.cfg.get("voice_volume", 100)))
+        s.blockSignals(False)
+        lbl.setText(f"{s.value()}%")
+    vol_menu.aboutToShow.connect(sync_volume)
+
+    # Поведение
+    toggles = more.addMenu("Поведение")
+    search_act = QAction("Искать в интернете, если не знает", toggles)
+    search_act.setCheckable(True)
+    search_act.toggled.connect(capri.set_search_when_unsure)
+    toggles.addAction(search_act)
+
+    chatter_act = QAction("Появляться сама", toggles)
+    chatter_act.setCheckable(True)
+    chatter_act.toggled.connect(capri.set_chatter)
+    toggles.addAction(chatter_act)
+
+    commentary_act = QAction("Комментировать события", toggles)
+    commentary_act.setCheckable(True)
+    commentary_act.toggled.connect(capri.set_commentary)
+    toggles.addAction(commentary_act)
+
+    profanity_act = QAction("Мат в подколках", toggles)
+    profanity_act.setCheckable(True)
+    profanity_act.toggled.connect(capri.set_profanity)
+    toggles.addAction(profanity_act)
+
+    anytime_act = QAction("Комментировать не только игры", toggles)
+    anytime_act.setCheckable(True)
+    anytime_act.toggled.connect(capri.set_anytime)
+    toggles.addAction(anytime_act)
+
+    screen_act = QAction("Реакции на экран в играх (эксп.)", toggles)
+    screen_act.setCheckable(True)
+    screen_act.toggled.connect(capri.set_screen_reactions)
+    toggles.addAction(screen_act)
+
+    def sync_search(a=search_act, b=chatter_act, c=commentary_act, d=profanity_act,
+                    e=anytime_act, f=screen_act):
+        capri.reload_config_if_changed(speak=False)
+        for act, key, default in ((a, "search_when_unsure", True), (b, "chatter", True),
+                                  (c, "commentary", True), (d, "profanity", False),
+                                  (e, "commentary_anytime", False), (f, "screen_reactions", False)):
+            act.blockSignals(True)
+            act.setChecked(bool(capri.cfg.get(key, default)))
+            act.blockSignals(False)
+    toggles.aboutToShow.connect(sync_search)
+
+    menu.addSeparator()
+    _add(menu, "Выход", app.quit)
+
     capri.settings.connect(open_settings, Qt.ConnectionType.QueuedConnection)
 
     tray = QSystemTrayIcon(tray_icon())

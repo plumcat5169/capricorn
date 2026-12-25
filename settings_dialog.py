@@ -19,35 +19,47 @@ class SettingsDialog(QDialog):
         self.cfg = capri.cfg
         self.setWindowTitle("Капри - Настройки")
         self.setStyleSheet(STYLE + """
+        QDialog { background: #120818; color: #ffd2e1; }
         QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QTableWidget {
-            background: #120818; color: #ffd2e1;
-            border: 1px solid #5a2a50; border-radius: 8px;
-            padding: 6px 8px; selection-background-color: #ff2260;
+            background: #0f0714; color: #ffd2e1;
+            border: 1px solid #3a1830; border-radius: 4px;
+            padding: 5px 7px; selection-background-color: #ff2260;
         }
         QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTextEdit:focus {
             border: 1px solid #ff2260;
         }
+        QTabWidget::pane { border: 1px solid #3a1830; background: #120818; }
         QTabBar::tab {
-            min-width: 92px; padding: 8px 12px; margin-right: 4px;
-            border-radius: 10px 10px 0 0;
+            background: #160a1a; color: #caa8b8;
+            padding: 7px 12px; margin-right: 2px;
+            border: 1px solid #2a1024; border-bottom: none;
+            border-top-left-radius: 4px; border-top-right-radius: 4px;
         }
-        QTabBar::tab:selected { background: #ff2260; color: #0a0612; }
+        QTabBar::tab:selected { background: #2a1024; color: #ffd2e1; border-color: #ff2260; }
+        QTabBar::tab:hover { color: #ffd2e1; }
         QGroupBox {
-            border: 1px solid #5a2a50; border-radius: 12px;
-            margin-top: 10px; padding: 10px; color: #28ff96;
+            border: 1px solid #2a1024; border-radius: 6px;
+            margin-top: 10px; padding: 10px; color: #caa8b8;
             font-weight: bold;
         }
-        QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+        QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #28ff96; }
         QScrollArea { border: none; background: transparent; }
-        QScrollBar:vertical { background: #0a0612; width: 10px; margin: 0; }
-        QScrollBar::handle:vertical { background: #5a2a50; border-radius: 5px; min-height: 20px; }
+        QScrollBar:vertical { background: #120818; width: 8px; margin: 0; }
+        QScrollBar::handle:vertical { background: #3a1830; border-radius: 4px; min-height: 20px; }
         QScrollBar::handle:vertical:hover { background: #ff2260; }
         QPushButton {
-            border-radius: 10px; padding: 8px 14px;
+            background: #1a0d1d; color: #ffd2e1;
+            border: 1px solid #3a1830; border-radius: 4px; padding: 6px 12px;
         }
-        QPushButton:hover { background: #ff2260; color: #0a0612; }
+        QPushButton:hover { background: #2a1024; border-color: #ff2260; }
+        QPushButton:pressed { background: #ff2260; color: #0a0612; }
         QCheckBox { color: #ffd2e1; spacing: 8px; }
+        QCheckBox::indicator { width: 14px; height: 14px; }
+        QCheckBox::indicator:unchecked { border: 1px solid #5a2a50; background: #0a0612; border-radius: 2px; }
+        QCheckBox::indicator:checked { border: 1px solid #ff2260; background: #ff2260; border-radius: 2px; }
         QLabel { color: #ffd2e1; }
+        QTableWidget { gridline-color: #2a1024; }
+        QHeaderView::section { background: #160a1a; color: #caa8b8; border: 1px solid #2a1024; padding: 4px; }
         """)
 
         self.tabs = QTabWidget()
